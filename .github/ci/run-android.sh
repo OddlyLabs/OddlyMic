@@ -5,6 +5,11 @@ set -euo pipefail
 export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 export ANDROID_SERIAL=emulator-5554
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+# Use the same configuration directory for the Java SDK tools and emulator.
+export ANDROID_USER_HOME="$HOME/.android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME"
 inputs=artifacts/emulator
 logs=artifacts/android-results
 mkdir -p "$logs"
@@ -21,7 +26,9 @@ trap 'echo "::error file=.github/ci/run-android.sh,line=$LINENO::Android accepta
 # Avoid a broken pipe from an endless yes when sdkmanager closes stdin early.
 sdkmanager --licenses < <(printf 'y\n%.0s' {1..100})
 sdkmanager 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64'
-echo no | avdmanager create avd -n oddlymic_ci -k 'system-images;android-36;google_apis;x86_64'
+avdmanager create avd -n oddlymic_ci -k 'system-images;android-36;google_apis;x86_64' <<< no
+test -s "$ANDROID_AVD_HOME/oddlymic_ci.ini"
+emulator -list-avds | tee "$logs/avds.log" | grep -Fx oddlymic_ci
 # Refuse an unavailable accelerator rather than silently timing out under emulation.
 emulator -accel-check
 adb start-server
