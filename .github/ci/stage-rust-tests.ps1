@@ -4,7 +4,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Actions runners only' }
 $destination = if ($Android) { 'artifacts/emulator/rust' } else { 'artifacts/windows-tests' }
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-$flags = if ($Android) {
+# Keep a single --workspace argument intact when splatting into cargo.
+[string[]]$flags = if ($Android) {
     # Called in the same step as build-android.ps1, which sets the NDK toolchain.
     @('--release', '--target', 'x86_64-linux-android', '-p', 'oddlymic-core', '-p', 'oddlymic-android')
 } else { @('--workspace') }

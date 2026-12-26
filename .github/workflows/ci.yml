@@ -88,7 +88,11 @@ jobs:
           . ./scripts/codec-build-environment.ps1
           Set-OddlyMicCodecBuildEnvironment
           cargo test --workspace --locked -j 2 -- --test-threads=1 *> artifacts/windows/windows-rust-tests.log
-          if ($LASTEXITCODE) { throw 'Windows-hosted Rust software tests failed' }
+          if ($LASTEXITCODE) {
+            Get-Content artifacts/windows/windows-rust-tests.log -Tail 100
+            throw 'Windows-hosted Rust software tests failed'
+          }
+          Select-String -Path artifacts/windows/windows-rust-tests.log -Pattern 'test result:'
           ./.github/ci/stage-rust-tests.ps1
           if (!$?) { throw 'Could not stage Windows test binaries' }
       - name: Compile the desktop, driver, portable C++ tests and ABI test
