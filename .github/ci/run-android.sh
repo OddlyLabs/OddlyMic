@@ -71,9 +71,11 @@ adb shell chmod 700 "$remote/busybox" "$remote/module/directory-exchange"
 adb shell sh "$remote/test-directory-exchange.sh" "$remote/module/directory-exchange" "$remote/native" | tee "$logs/directory-exchange.log"
 grep -q 'PASS: 11 native' "$logs/directory-exchange.log"
 reports=()
+# The Android image installs mksh as /system/bin/sh, without a mksh alias.
+adb shell 'echo "$KSH_VERSION"' | tee "$logs/system-shell.log" | grep -Ei 'MIRBSD KSH|mksh'
 for kind in mksh busybox; do
     shell=(/system/bin/sh)
-    if [[ $kind == mksh ]]; then shell=(/system/bin/mksh); else shell=("$remote/busybox" sh); fi
+    if [[ $kind == busybox ]]; then shell=("$remote/busybox" sh); fi
     for test in watchdog watchdog-control install boot-recovery status; do
         log="$logs/$kind-$test.log"
         adb shell "${shell[@]}" "$remote/test-root-$test.sh" "$remote/module" "$remote/$kind-$test" | tee "$log"
