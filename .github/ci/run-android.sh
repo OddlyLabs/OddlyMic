@@ -16,11 +16,10 @@ cleanup() {
     if [[ -n "${avd:-}" ]]; then kill "$avd" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
+trap 'echo "::error file=.github/ci/run-android.sh,line=$LINENO::Android acceptance failed (exit $?)"' ERR
 (cd "$inputs" && sha256sum --check SHA256SUMS.txt)
-yes | sdkmanager --licenses || {
-    status=$?
-    [[ $status == 141 ]] || exit "$status"
-}
+# Avoid a broken pipe from an endless yes when sdkmanager closes stdin early.
+sdkmanager --licenses < <(printf 'y\n%.0s' {1..100})
 sdkmanager 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64'
 echo no | avdmanager create avd -n oddlymic_ci -k 'system-images;android-36;google_apis;x86_64'
 # Refuse an unavailable accelerator rather than silently timing out under emulation.
