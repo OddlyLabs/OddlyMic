@@ -639,6 +639,17 @@ mod tests {
                 assert_eq!(frame.pcm, [2222; FRAME_SAMPLES]);
             }
         }
+        // The peer can finish reading just before the worker publishes the
+        // successful send counter. Wait for that observable result before stop.
+        let expected_sent = if transport == Transport::Opus { 2 } else { 1 };
+        let until = Instant::now() + Duration::from_secs(5);
+        while sender.status().frames_sent < expected_sent {
+            assert!(
+                Instant::now() < until,
+                "Sender did not publish successful frame statistics"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
         sender.stop();
         let status = sender.status();
         assert_eq!(status.frames_sent, expected);
