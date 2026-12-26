@@ -1,0 +1,46 @@
+plugins { id 'com.android.application' }
+
+// The phone package stays ARM64. Opt in to native x86_64 JNI for emulator tests.
+def includeEmulatorAbi = providers.gradleProperty('oddlymic.includeEmulatorAbi').orNull == 'true'
+def packagedAbis = includeEmulatorAbi ? ['arm64-v8a', 'x86_64'] : ['arm64-v8a']
+
+android {
+    namespace 'dev.oddlymic'
+    compileSdk 36
+    ndkVersion '28.2.13676358'
+    defaultConfig {
+        applicationId 'dev.oddlymic'
+        minSdk 26
+        targetSdk 35
+        versionCode 21
+        versionName '0.7.9'
+        testInstrumentationRunner 'dev.oddlymic.CaptureInstrumentation'
+        ndk { abiFilters.addAll(packagedAbis) }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes { release { minifyEnabled false } }
+    sourceSets { main { assets.srcDirs = ['src/main/assets', '../../root-module', '../../licenses'] } }
+    packaging { jniLibs { useLegacyPackaging = false } }
+}
+
+dependencies {
+    implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    implementation 'com.google.zxing:core:3.5.3'
+}
+
+tasks.register('verifyRustLibrary') {
+    doLast {
+        packagedAbis.each { abi ->
+            if (!file("src/main/jniLibs/${abi}/liboddlymic_android.so").exists()) {
+                throw new GradleException("Missing Rust library for ${abi}. Run scripts/build-android.ps1 first.")
+            }
+        }
+        if (!file('../../root-module/directory-exchange').exists()) {
+            throw new GradleException('Missing Root directory helper. Run scripts/build-root-helper.ps1 first.')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn 'verifyRustLibrary' }

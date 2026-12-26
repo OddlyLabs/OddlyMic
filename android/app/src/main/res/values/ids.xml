@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="recording_start" type="id" />
+    <item name="recording_resume" type="id" />
+    <item name="recording_status" type="id" />
+    <item name="recording_permission" type="id" />
+    <item name="connection_host" type="id" />
+    <item name="connection_port" type="id" />
+    <item name="connection_key" type="id" />
+    <item name="connection_udp" type="id" />
+    <item name="connection_opus" type="id" />
+    <item name="connection_auto" type="id" />
+    <item name="connection_check" type="id" />
+    <item name="connection_result" type="id" />
+    <item name="pairing_scan" type="id" />
+    <item name="scan_preview" type="id" />
+    <item name="scan_message" type="id" />
+    <item name="scan_retry" type="id" />
+    <item name="scan_accept" type="id" />
+    <item name="scan_cancel" type="id" />
+</resources>

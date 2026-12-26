@@ -1,0 +1,24 @@
+[package]
+name = "oddlymic-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+snow.workspace = true
+rand.workspace = true
+blake2 = "0.10.6"
+opus = "=0.4.0"
+# Bundled libopus 1.6.1; also exposes packet FEC presence for accurate recovery counters.
+opusic-sys = "=0.7.9"
+qrcodegen = "=1.8.0"
+
+[dev-dependencies]
+# The portable production receiver/controls/playback are exercised on Android
+# without loading Windows audio APIs or running a Windows executable on the host.
+crossbeam-queue = "0.3.12"
+hound = "3.5"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Networking_WinSock"] }

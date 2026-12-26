@@ -1,0 +1,314 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      test_native_driver:
+        description: Install the test driver and run audio tests in the approved remote VMware lab
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  portable:
+    name: Rust software tests (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config cmake ninja-build libasound2-dev libx11-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev
+          rustup toolchain install stable --profile minimal
+      - name: Run workspace tests without Windows devices
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked -- --test-threads=1 2>&1 | tee rust-tests.log
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rust-${{ github.run_id }}-${{ github.run_attempt }}
+          path: rust-tests.log
+          retention-days: 14
+
+  windows:
+    name: Windows desktop, tests and WDK (compile only)
+    runs-on: windows-2022
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    outputs:
+      lab_bundle: ${{ steps.bundle.outputs.name }}
+      archive_sha256: ${{ steps.bundle.outputs.hash }}
+      certificate: ${{ steps.bundle.outputs.certificate }}
+    steps:
+      - name: Reject unconfigured or non-default-branch lab requests
+        if: inputs.test_native_driver
+        env:
+          ENABLED: ${{ vars.ODDLYMIC_DRIVER_LAB_ENABLED }}
+          DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          if ($env:ENABLED -ne 'true' -or $env:PRIVATE_REPO -ne 'true' -or $env:GITHUB_REF -cne $env:DEFAULT_REF) {
+            throw 'Driver lab requires an enabled private repository and its default branch.'
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Rust and check formatting
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          if ($LASTEXITCODE) { throw 'Rust installation failed' }
+          cargo fmt --all -- --check
+      - name: Strict Clippy
+        run: |
+          . ./scripts/codec-build-environment.ps1
+          Set-OddlyMicCodecBuildEnvironment
+          cargo clippy --workspace --all-targets --locked -j 2 -- -D warnings
+          if ($LASTEXITCODE) { throw 'Clippy failed' }
+      - name: Check version metadata and lifecycle guards without a phone
+        run: |
+          ./scripts/verify-versions.ps1 -SourceOnly
+          ./scripts/test-lifecycle-guards.ps1
+      - name: Run Windows-hosted software tests, without audio hardware
+        run: |
+          New-Item -ItemType Directory -Path artifacts/windows -Force | Out-Null
+          . ./scripts/codec-build-environment.ps1
+          Set-OddlyMicCodecBuildEnvironment
+          cargo test --workspace --locked -j 2 -- --test-threads=1 *> artifacts/windows/windows-rust-tests.log
+          if ($LASTEXITCODE) { throw 'Windows-hosted Rust software tests failed' }
+          ./.github/ci/stage-rust-tests.ps1
+          if (!$?) { throw 'Could not stage Windows test binaries' }
+      - name: Compile the desktop, driver, portable C++ tests and ABI test
+        run: |
+          ./scripts/build-windows.ps1
+          if ($LASTEXITCODE) { throw 'Desktop build failed' }
+          ./scripts/test-driver.ps1 -BuildOnly
+          if ($LASTEXITCODE) { throw 'Portable driver tests failed to compile' }
+          ./scripts/build-driver-contract-test.ps1
+          if ($LASTEXITCODE) { throw 'Driver contract test failed to compile' }
+          ./scripts/build-driver.ps1 -RestoreWdk
+          if ($LASTEXITCODE) { throw 'WDK driver build failed' }
+          ./scripts/smoke-test.ps1 -Executable dist/OddlyMic.exe
+          if (!$?) { throw 'Windows loopback/WAV smoke test failed' }
+          Copy-Item dist/OddlyMic.exe artifacts/windows/
+          Copy-Item artifacts/windows-tests/tests.json artifacts/windows/
+          ./.github/ci/checksums.ps1 artifacts/windows
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: windows-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/windows/
+          if-no-files-found: error
+          retention-days: 14
+      # A private, throwaway lab bundle, NOT a distributable driver package.
+      # Do not run package-driver.ps1 here: it executes the client for --version.
+      - name: Stage and test-sign a lab bundle on explicit dispatch only
+        id: bundle
+        if: github.event_name == 'workflow_dispatch' && inputs.test_native_driver
+        run: |
+          Copy-Item dist/OddlyMic.exe dist/driver-x64/
+          ./scripts/sign-driver-test.ps1
+          $manifest = Get-Content dist/driver-x64/manifest.json -Raw | ConvertFrom-Json
+          $stage = 'artifacts/lab-stage'
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item dist/driver-x64,target/driver-tests,artifacts/windows-tests -Destination $stage -Recurse
+          Compress-Archive -Path "$stage/*" -DestinationPath artifacts/lab.zip
+          "name=lab-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+          "hash=$((Get-FileHash artifacts/lab.zip -Algorithm SHA256).Hash)" >> $env:GITHUB_OUTPUT
+          "certificate=$($manifest.certificate_thumbprint)" >> $env:GITHUB_OUTPUT
+      - if: steps.bundle.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: artifacts/lab.zip
+          if-no-files-found: error
+          retention-days: 3
+
+  android:
+    name: Android ARM64, x86_64 and Root packages
+    runs-on: windows-2022
+    timeout-minutes: 65
+    outputs:
+      emulator_bundle: ${{ steps.inputs.outputs.name }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install both Rust targets and pinned Android tools
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android --target x86_64-linux-android
+          if ($LASTEXITCODE) { throw 'Rust setup failed' }
+          $manager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
+          1..100 | ForEach-Object { 'y' } | & $manager --licenses
+          if ($LASTEXITCODE) { throw 'Android SDK license acceptance failed' }
+          & $manager 'platforms;android-36' 'build-tools;36.0.0' 'cmake;3.22.1' 'ndk;28.2.13676358'
+          if ($LASTEXITCODE) { throw 'Android SDK installation failed' }
+      - name: Build app, test APK, native fixture and Rust tests together
+        id: inputs
+        run: |
+          ./scripts/build-android.ps1
+          ./scripts/build-android.ps1 -IncludeEmulatorAbi
+          ./android/gradlew.bat -p android --console=plain --max-workers=1 '-Poddlymic.includeEmulatorAbi=true' assembleDebugAndroidTest
+          if ($LASTEXITCODE) { throw 'Instrumentation APK build failed' }
+          ./scripts/build-root-helper.ps1 -IncludeTestHelper
+          ./scripts/package-root.ps1
+          ./.github/ci/stage-rust-tests.ps1 -Android
+          if ($LASTEXITCODE) { throw 'Android Rust test staging failed' }
+          cargo build --locked --release --target x86_64-linux-android -p oddlymic-core --example opus_fixture --example pairing_qr_fixture --example discovery_fixture -j 2
+          if ($LASTEXITCODE) { throw 'Emulator fixtures build failed' }
+          Copy-Item dist/OddlyMic-android-arm64-x86_64-debug.apk artifacts/emulator/app.apk
+          Copy-Item android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk artifacts/emulator/tests.apk
+          Copy-Item target/x86_64-linux-android/release/examples/opus_fixture,target/root-v04-tools/directory-exchange artifacts/emulator/
+          Copy-Item target/x86_64-linux-android/release/examples/pairing_qr_fixture,target/x86_64-linux-android/release/examples/discovery_fixture artifacts/emulator/
+          ./.github/ci/checksums.ps1 artifacts/emulator
+          "name=emulator-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" >> $env:GITHUB_OUTPUT
+      - name: Verify versions, signatures, ZIP alignment and packaged Root files
+        run: |
+          ./scripts/verify-versions.ps1 | Set-Content dist/versions.json
+          $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
+          foreach ($abi in 'arm64','arm64-x86_64') {
+            $apk = "dist/OddlyMic-android-$abi-debug.apk"
+            & "$tools/apksigner.bat" verify --verbose $apk
+            if ($LASTEXITCODE) { throw "APK signature verification failed: $abi" }
+            & "$tools/zipalign.exe" -c -P 16 4 $apk
+            if ($LASTEXITCODE) { throw "APK alignment verification failed: $abi" }
+            ./scripts/verify-root-packages.ps1 -Apk $apk -ModuleZip dist/OddlyMic-root-module.zip | Set-Content "dist/root-$abi.json"
+          }
+          New-Item -ItemType Directory -Path artifacts/android-current -Force | Out-Null
+          Copy-Item dist/OddlyMic-android-arm64-debug.apk,dist/OddlyMic-android-arm64-x86_64-debug.apk,dist/OddlyMic-root-module.zip,dist/versions.json,dist/root-arm64.json,dist/root-arm64-x86_64.json artifacts/android-current/
+          ./.github/ci/checksums.ps1 artifacts/android-current
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.inputs.outputs.name }}
+          path: artifacts/emulator/
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-debug-${{ github.sha }}-${{ github.run_attempt }}
+          path: artifacts/android-current/
+          retention-days: 14
+          if-no-files-found: error
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-lint-${{ github.run_id }}-${{ github.run_attempt }}
+          path: android/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
+          retention-days: 14
+
+  android-emulator:
+    name: API 36 x86_64, JNI, Opus and isolated Root fixtures
+    needs: android
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.android.outputs.emulator_bundle }}
+          path: artifacts/emulator
+      - name: Prepare KVM and static BusyBox on the ephemeral runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl busybox-static
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          for script in root-module/*.sh scripts/test-root-*.sh scripts/test-directory-exchange.sh; do bash -n "$script"; done
+      - name: Run Android tests and both shell suites without microphone access
+        run: bash .github/ci/run-android.sh
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/android-results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  driver-lab:
+    name: Approved remote VMware only (installs test driver)
+    needs: [portable, windows, android-emulator]
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.test_native_driver &&
+      github.event.repository.private && vars.ODDLYMIC_DRIVER_LAB_ENABLED == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    environment: driver-lab
+    runs-on: [self-hosted, Windows, X64, oddlymic-driver-lab]
+    timeout-minutes: 30
+    concurrency:
+      group: oddlymic-driver-lab
+      cancel-in-progress: false
+    defaults:
+      run:
+        shell: powershell
+    env:
+      EXPECTED_CERTIFICATE: ${{ needs.windows.outputs.certificate }}
+      EXPECTED_ARCHIVE_SHA256: ${{ needs.windows.outputs.archive_sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Preflight the dedicated guest before executing any artifacts
+        run: |
+          $lab = Join-Path $env:RUNNER_TEMP "OddlyMicTest-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          "LAB_ROOT=$lab" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          ./scripts/test-driver-guest.ps1 -Phase Preflight -ResultPath "$lab/results" | Out-Null
+          if ($LASTEXITCODE) { throw 'Guest preflight failed; inspect the guest transcript' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.windows.outputs.lab_bundle }}
+          path: ${{ runner.temp }}/OddlyMicTest-${{ github.run_id }}-${{ github.run_attempt }}/incoming
+      - name: Verify the full test bundle, then run guest-only software checks
+        run: |
+          $zip = Join-Path $env:LAB_ROOT 'incoming/lab.zip'
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:EXPECTED_ARCHIVE_SHA256) { throw 'Lab bundle hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $env:LAB_ROOT
+          Copy-Item "$env:LAB_ROOT/driver-tests/OddlyMicDriverContractTest.exe" $env:LAB_ROOT
+          ./scripts/test-rust-guest.ps1 -TestPath "$env:LAB_ROOT/windows-tests" -ResultPath "$env:LAB_ROOT/results/rust"
+          if ($LASTEXITCODE) { throw 'Windows Rust tests failed' }
+          foreach ($name in 'pcm-ring','capture-buffer','capture-epoch') {
+            & "$env:LAB_ROOT/driver-tests/$name-test.exe"
+            if ($LASTEXITCODE) { throw "Failed: $name" }
+          }
+          ./scripts/smoke-test.ps1 -Executable "$env:LAB_ROOT/driver-x64/OddlyMic.exe"
+      - name: Install in the guest, check ABI and synthetic native, TCP and UDP capture
+        run: |
+          ./scripts/test-driver-guest.ps1 -Phase InstallAndTest -PackagePath "$env:LAB_ROOT/driver-x64" -ResultPath "$env:LAB_ROOT/results" -ExpectedCertificateThumbprint $env:EXPECTED_CERTIFICATE | Out-Null
+          if ($LASTEXITCODE) { throw "Guest acceptance failed ($LASTEXITCODE); inspect the guest transcript" }
+      - name: Check Opus on the installed driver
+        run: |
+          ./scripts/test-native-audio-guest.ps1 -Client "$env:LAB_ROOT/driver-x64/OddlyMic.exe" -Modes opus -ExpectedDriver "$env:LAB_ROOT/driver-x64/OddlyMic.sys" -ResultPath "$env:LAB_ROOT/results/opus"
+      # Do not upload system logs, machine/user identities, WAVs or whole transcripts.
+      - name: Publish a minimal verification record
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          @{ commit=$env:GITHUB_SHA; run=$env:GITHUB_RUN_ID; status=$env:RESULT; bundle=$env:EXPECTED_ARCHIVE_SHA256 } | ConvertTo-Json | Set-Content lab-result.json -Encoding utf8
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: driver-lab-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: lab-result.json
+          if-no-files-found: warn
+          retention-days: 14

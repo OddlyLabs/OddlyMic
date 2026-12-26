@@ -1,0 +1,6 @@
+id=oddlymic
+name=OddlyMic microphone watchdog
+version=0.5.0
+versionCode=5
+author=OddlyMic contributors
+description=Opt-in microphone service recovery and reconnect for OddlyMic. Stop in the app or disable this module to stop recovery. Primary Android user only.

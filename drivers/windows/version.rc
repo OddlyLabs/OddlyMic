@@ -1,0 +1,28 @@
+#include <windows.h>
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,3,3,0
+ PRODUCTVERSION 0,3,3,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_DRV
+ FILESUBTYPE VFT2_DRV_SOUND
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "CompanyName", "OddlyMic\0"
+   VALUE "FileDescription", "OddlyMic Virtual Microphone (development prototype)\0"
+   VALUE "FileVersion", "0.3.3.0\0"
+   VALUE "InternalName", "OddlyMic.sys\0"
+   VALUE "OriginalFilename", "OddlyMic.sys\0"
+   VALUE "ProductName", "OddlyMic\0"
+   VALUE "ProductVersion", "0.3.3.0\0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
